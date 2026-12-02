@@ -2,7 +2,7 @@
 
 import argparse
 import csv
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 from pathlib import Path
 from statistics import mean, stdev
@@ -22,11 +22,11 @@ def run_one(config, method, seed):
     rows = list(records(replace(config, seeds=[seed]), method=method, detailed_work=True))
     for row in rows:
         row["original_test_accuracy"] = row["test_accuracy_by_condition"]["original"]
-    return {"method": method, "seed": seed, "config": asdict(config), "records": rows}
+    return {"method": method, "seed": seed, "config": config.as_dict(), "records": rows}
 
 
 def validate(run, config, method, seed):
-    if (run["method"], run["seed"], run["config"]) != (method, seed, asdict(config)):
+    if (run["method"], run["seed"], run["config"]) != (method, seed, config.as_dict()):
         raise ValueError(f"Run configuration or identity mismatch for {method}, seed {seed}")
     seen = set()
     for i, (row, step) in enumerate(zip(run["records"], schedule(config.rounds), strict=True), 1):

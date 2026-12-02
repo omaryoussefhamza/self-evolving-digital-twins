@@ -98,6 +98,29 @@ All four methods start with identical weights, shard contents, and ordinary
 minibatch order for the same seed. Test evaluation is read-only and follows
 the adaptation decision and any resulting update.
 
+### Modeled delay through aggregation
+
+Add the optional `[delay]` table from `configs/smoke_delay.toml` to configure
+per-device cycles per training presentation, compute rates and upload rates,
+plus the server's aggregation cycles per uploaded bit and compute rate.
+The example values are **simulation assumptions**. The client lists follow
+device ID order. Run the configured synthetic smoke example with
+
+```sh
+.venv/bin/python -m cp493.experiment --config configs/smoke_delay.toml --method combined --output /tmp/cp493-delay-example.jsonl
+```
+
+Each configured round records `client_update_work` in that same order.
+Ordinary presentations count actual minibatch examples across all local epochs.
+Replay presentations count examples trained on by the student, including repeated
+draws. Uploaded bits sum the element count times the bit width of every tensor
+in the client's submitted state dictionary, including buffers. Each client
+trains and then uploads. The server starts aggregating once the last upload
+finishes. `federated_delay_seconds` is that client's finish time plus the server
+time for all uploaded bits. The model covers tensor payloads and assigns the
+configured cost to each student presentation. Teacher inference has its own work
+counters. Server validation and practice follow the end of this timing interval.
+
 ### Validation trigger and practice
 
 After each ordinary FedAvg round, score the server model on the current
@@ -423,13 +446,14 @@ the validation trigger, extra steps or extra labels.
 
 To reproduce the six prediction audits and six matched pilot controls from the
 archived results, run the following from the repository root. The audit requires a
-fresh output path.
+fresh output path. The archived control records predate `past_validation_accuracy_pre`,
+so the comparison skips lines containing that field.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -p 'test_mnist*.py' -v
 repeat_dir=$(mktemp -d)
 /usr/bin/time -p .venv/bin/python -m cp493.mnist_audit --output "$repeat_dir/audit"
-diff -qr results/mnist/audit "$repeat_dir/audit"
+diff -r -I '"past_validation_accuracy_pre":' results/mnist/audit "$repeat_dir/audit"
 ```
 
 ### Extending the experiment

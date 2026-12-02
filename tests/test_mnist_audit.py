@@ -8,12 +8,13 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
+from cp493.experiment import Config
 from cp493.fedavg import classifier
 from cp493.mnist import proxy_usage, run_benchmark, train_digits
 from cp493.mnist_audit import (MatchedOriginals, confusion, control_records, official_low_test,
                                proxy_origin, saved_events, verify_source_labels)
 from cp493.mnist_data import LOW, build_splits, digit_schedule
-from tests.test_mnist import SMALL, fixture
+from tests.test_mnist import ROOT, SMALL, fixture
 
 
 class MNISTAuditTests(unittest.TestCase):
@@ -98,7 +99,8 @@ class MNISTAuditTests(unittest.TestCase):
             provider.draw(counts, 493, 2, 3)
 
     def test_control_inherits_events_and_matches_work_without_own_trigger(self):
-        config = replace(SMALL, practice_examples=5, batch_size=4)
+        resources = Config.load(ROOT / "configs/smoke_delay.toml").delay
+        config = replace(SMALL, practice_examples=5, batch_size=4, delay=resources)
         data, pool = build_splits(fixture(), config, 493)
         torch.manual_seed(493)
         initial = classifier(784, 10, config.hidden_size)
@@ -111,6 +113,8 @@ class MNISTAuditTests(unittest.TestCase):
         with patch("cp493.experiment.validation_dropped", side_effect=AssertionError("independent trigger")):
             rows = control_records(config, 493, "continual", data, pool, initial, {3: trace}, source)
         self.assertEqual([r["round"] for r in rows if r["matched_update_applied"]], [3])
+        self.assertEqual([r["federated_delay_seconds"] for r in rows],
+                         [r["federated_delay_seconds"] for r in source])
         self.assertEqual(rows[2]["practice_provenance"]["train_indices"], trace["train_indices"])
         self.assertEqual(sum(r["plain_proxy_presentations"] for r in rows), 5)
         self.assertEqual(sum(r["plain_proxy_optimizer_steps"] for r in rows), 2)

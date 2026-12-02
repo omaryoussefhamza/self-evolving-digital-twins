@@ -1,7 +1,7 @@
 """Run a seeded experiment and write one JSON object per completed round."""
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import math
 from pathlib import Path
@@ -14,11 +14,21 @@ from torch.utils.data import TensorDataset
 from .adaptation import adapt, validation_dropped
 from .continual import DeviceMemory, ReplayRound
 from .data import synthetic_data, synthetic_practice
-from .fedavg import classifier, train_round
+from .delay import modeled_federated_delay_seconds
+from .fedavg import ClientUpdateWork, classifier, train_round
 from .scenario import schedule
 
 
 METHODS = ("fedavg", "self_evolution", "continual", "combined")
+
+
+@dataclass(frozen=True)
+class DelayConfig:
+    client_cycles_per_presentation: list[float]
+    client_cycles_per_second: list[float]
+    upload_bits_per_second: list[float]
+    aggregation_cycles_per_bit: float
+    server_cycles_per_second: float
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,7 @@ class Config:
     memory_capacity: int = 16
     replay_per_batch: int = 4
     distillation_weight: float = 0.5
+    delay: DelayConfig | None = None
 
     def __post_init__(self):
         if not self.seeds or any(type(s) is not int or not 0 <= s < 2**63 for s in self.seeds):
@@ -58,11 +69,25 @@ class Config:
                 raise ValueError(f"{key} must be a nonnegative integer.")
         if self.distillation_weight < 0 or not math.isfinite(self.distillation_weight):
             raise ValueError("distillation_weight must be finite and nonnegative.")
+        if self.delay is not None:
+            for rates in (self.delay.client_cycles_per_presentation, self.delay.client_cycles_per_second,
+                          self.delay.upload_bits_per_second):
+                if len(rates) != self.devices:
+                    raise ValueError("Each delay parameter list must have one entry per device.")
+
+    def as_dict(self):
+        values = asdict(self)
+        if self.delay is None:
+            del values["delay"]  # Preserve the saved configuration format of untimed runs.
+        return values
 
     @classmethod
     def load(cls, path: Path):
         with path.open("rb") as source:
-            return cls(**tomllib.load(source))
+            values = tomllib.load(source)
+        if "delay" in values:
+            values["delay"] = DelayConfig(**values["delay"])
+        return cls(**values)
 
 
 @torch.inference_mode()
@@ -99,8 +124,30 @@ def records(config: Config, *, method="fedavg", dataset_factory=synthetic_data,
             if memories:
                 replay = ReplayRound(model, memories, step, config.replay_per_batch, config.distillation_weight)
                 training_options["replay"] = replay
+            resources = config.delay
+            client_work: list[ClientUpdateWork] = []
+            if resources is not None:
+                training_options["client_work"] = client_work
             loss = round_method(model, clients, **training_options)
+            timing = {}
+            if resources is not None:
+                delay_inputs = [
+                    (w.ordinary_presentations + w.replay_presentations, cycles, compute_rate, w.uploaded_bits, upload_rate)
+                    for w, cycles, compute_rate, upload_rate in zip(
+                        client_work, resources.client_cycles_per_presentation, resources.client_cycles_per_second,
+                        resources.upload_bits_per_second, strict=True)
+                ]
+                timing["federated_delay_seconds"] = modeled_federated_delay_seconds(
+                    delay_inputs, aggregation_cycles_per_bit=resources.aggregation_cycles_per_bit,
+                    server_cycles_per_second=resources.server_cycles_per_second,
+                )
+                timing["client_update_work"] = [asdict(w) for w in client_work]
             before = accuracy(model, condition.validation)
+            past_scores = [
+                accuracy(model, data.conditions[name].validation)
+                for name in seen if name != step.condition
+            ]
+            past_validation_accuracy_pre = sum(past_scores) / len(past_scores) if past_scores else before
             if matched_practice_rounds is None:
                 triggered = method in ("self_evolution", "combined") and validation_dropped(
                     reference, before, config.validation_drop
@@ -152,12 +199,14 @@ def records(config: Config, *, method="fedavg", dataset_factory=synthetic_data,
                 "ordinary_steps": config.local_epochs * sum(math.ceil(len(c) / config.batch_size) for c in clients),
                 "validation_reference": reference,
                 "validation_before_adaptation": before,
+                "past_validation_accuracy_pre": past_validation_accuracy_pre,
                 "validation_after_adaptation": after,
                 "adaptation_triggered": triggered,
                 "adaptation_examples": extra_examples,
                 "adaptation_steps": extra_steps,
                 "current_test_accuracy": scores[step.condition],
                 "test_accuracy_by_condition": scores,
+                **timing,
                 **work,
                 **practice_info,
             }
