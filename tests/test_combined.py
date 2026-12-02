@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from statistics import mean
 import unittest
 from unittest.mock import patch
 
@@ -29,6 +30,7 @@ class CombinedTests(unittest.TestCase):
     def test_round_order_through_real_trigger_and_no_trigger(self):
         data = smoke_data()
         events = []
+        scores = {}
         score = experiment.accuracy
         average = fedavg.weighted_average
         splits = {c.validation: ("validation", key) for key, c in data.conditions.items()}
@@ -45,7 +47,8 @@ class CombinedTests(unittest.TestCase):
 
         def evaluate(model, dataset):
             events.append(splits[dataset])
-            return score(model, dataset)
+            scores[splits[dataset]] = score(model, dataset)
+            return scores[splits[dataset]]
 
         def trigger(*args):
             events.append("trigger")
@@ -71,7 +74,10 @@ class CombinedTests(unittest.TestCase):
                 current = row["condition"]
                 if current not in encountered:
                     encountered.append(current)
-                expected = ["train", "aggregate", ("validation", current), "trigger"]
+                past = [("validation", name) for name in encountered if name != current]
+                expected = ["train", "aggregate", ("validation", current), *past, "trigger"]
+                past_mean = mean(scores[key] for key in past) if past else row["validation_before_adaptation"]
+                self.assertAlmostEqual(row["past_validation_accuracy_pre"], past_mean)
                 if row["adaptation_triggered"]:
                     expected.extend(["generate", "adapt", ("validation", current)])
                     triggers.append(row["round"])
@@ -150,4 +156,6 @@ class CombinedTests(unittest.TestCase):
                     reference = json.loads(line)
                     # Allow small platform-dependent SGD loss rounding.
                     self.assertAlmostEqual(row.pop("training_loss"), reference.pop("training_loss"), places=6)
+                    if "past_validation_accuracy_pre" not in reference:
+                        row.pop("past_validation_accuracy_pre")
                     self.assertEqual(row, reference)

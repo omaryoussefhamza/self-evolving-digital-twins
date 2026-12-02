@@ -1,6 +1,7 @@
 """Full-participation FedAvg with fresh client-side SGD each round."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 
 import torch
 from torch import nn
@@ -25,13 +26,23 @@ def weighted_average(updates: list[tuple[int, dict[str, torch.Tensor]]]) -> dict
     }
 
 
+@dataclass(frozen=True)
+class ClientUpdateWork:
+    ordinary_presentations: int
+    replay_presentations: int
+    uploaded_bits: int
+
+
 def train_round(model: nn.Module, clients: list[TensorDataset], *, local_epochs: int,
                 batch_size: int, learning_rate: float, generator: torch.Generator,
-                replay: ReplayRound | None = None) -> float:
+                replay: ReplayRound | None = None, client_work: list[ClientUpdateWork] | None = None) -> float:
     updates = []
     loss_sum = 0.0
     presentations = 0
     for device, dataset in enumerate(clients):
+        ordinary_count = 0
+        if client_work is not None and replay is not None:
+            replay_start = replay.presentations
         local = deepcopy(model)
         local.train()
         optimizer = torch.optim.SGD(local.parameters(), lr=learning_rate)
@@ -44,8 +55,14 @@ def train_round(model: nn.Module, clients: list[TensorDataset], *, local_epochs:
                 objective.backward()
                 optimizer.step()
                 loss_sum += loss.item() * len(labels)
-                presentations += len(labels)
-        updates.append((len(dataset), local.state_dict()))
+                ordinary_count += len(labels)
+        presentations += ordinary_count
+        state = local.state_dict()
+        updates.append((len(dataset), state))
+        if client_work is not None:
+            replay_count = replay.presentations - replay_start if replay is not None else 0
+            uploaded_bits = 8 * sum(t.numel() * t.element_size() for t in state.values())
+            client_work.append(ClientUpdateWork(ordinary_count, replay_count, uploaded_bits))
         if replay is not None:
             replay.memories[device].remember(replay.shard, dataset)
     model.load_state_dict(weighted_average(updates))

@@ -3,7 +3,6 @@
 import argparse
 from copy import deepcopy
 import csv
-from dataclasses import asdict
 import hashlib
 from itertools import islice
 import json
@@ -133,6 +132,8 @@ def audit_predictions(config, seed, method, data, pool, initial, saved, images, 
     model = deepcopy(initial)
     replay = train_digits(config, method, seed, data, model, pool.generate)
     for record, expected in zip(islice(replay, AUDIT_ROUND), saved[:AUDIT_ROUND], strict=True):
+        if "past_validation_accuracy_pre" not in expected:
+            record.pop("past_validation_accuracy_pre")
         check(record == expected, f"{method}, seed {seed}: replay mismatch at round {record['round']}.")
     replay.close()
     model.eval()
@@ -190,6 +191,10 @@ def control_records(config, seed, method, data, pool, initial, events, translate
         for key in ("ordinary_examples", "ordinary_steps", "adaptation_examples", "adaptation_steps",
                     "replay_presentations", "teacher_presentations", "extra_validation_presentations"):
             check(row[key] == ref[key], f"Unmatched work at round {row['round']}: {key}")
+        if config.delay is not None:
+            check(row["client_update_work"] == ref["client_update_work"] and
+                  row["federated_delay_seconds"] == ref["federated_delay_seconds"],
+                  f"Unmatched client work or modeled delay at round {row['round']}.")
         if row["adaptation_triggered"]:
             check(row["practice_provenance"]["train_indices"] == ref["practice_provenance"]["train_indices"],
                   "Paired arms drew different parents.")
@@ -230,7 +235,7 @@ def audit(archive, baseline, configs, directory):
             for method in METHODS:
                 run = json.loads((location / f"{method}-{seed}.json").read_text())
                 check((run["archive_sha256"], run["initial_weights_sha256"], run["config"]) ==
-                      (ARCHIVE_SHA256, init_hash, asdict(config)), "Baseline archive, weights or config mismatch.")
+                      (ARCHIVE_SHA256, init_hash, config.as_dict()), "Baseline archive, weights or config mismatch.")
                 saved[method] = run["records"]
                 events[method] = saved_events(run["records"], config, method, seed, data, pool)
                 exposures.append({"run": scope, "method": method, "seed": seed, **proxy_usage(run["records"], len(pool))})
@@ -255,7 +260,7 @@ def audit(archive, baseline, configs, directory):
                        **proxy_usage(rows, len(pool), plain=True)}
                 exposures.append(use)
                 write_json(directory / f"{arm}-{seed}.json", {
-                    "benchmark": "MNIST digit recognition", "config": asdict(config), "archive_sha256": ARCHIVE_SHA256,
+                    "benchmark": "MNIST digit recognition", "config": config.as_dict(), "archive_sha256": ARCHIVE_SHA256,
                     "seed": seed, "method": arm, "reference_arm": adaptive, "initial_weights_sha256": init_hash,
                     "schedule_source": "reference arm's recorded validation events", "proxy_use": use, "records": rows,
                 })

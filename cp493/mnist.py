@@ -3,7 +3,7 @@
 import argparse
 from copy import deepcopy
 import csv
-from dataclasses import asdict, replace
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -103,7 +103,7 @@ def run_benchmark(config, archive, output):
                 write_json(staging / f"{method}-{seed}.json", {
                     "benchmark": "MNIST digit recognition", "archive_sha256": ARCHIVE_SHA256,
                     "split_manifest": filename, "initial_weights_sha256": digest.hexdigest(),
-                    "seed": seed, "method": method, "config": asdict(config),
+                    "seed": seed, "method": method, "config": config.as_dict(),
                     "proxy_use": proxy_usage(rows, len(pool)), "records": rows,
                 })
         with (staging / "summary.csv").open("w", newline="", encoding="utf-8") as stream:
